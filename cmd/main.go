@@ -10,6 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/debug"
+
 	"github.com/go-co-op/gocron-ui/server"
 	"github.com/go-co-op/gocron/v2"
 	"github.com/lva100/go-service/config"
@@ -21,48 +24,55 @@ import (
 	"github.com/lva100/go-service/pkg/logger/output"
 )
 
-func initializeLogger(fname string) *logger.Logger {
-	logInstance, err := logger.NewLogger(fname)
-	if err != nil {
-		log.Fatalf("Failed to initialize logger: %v", err)
-	}
-	return logInstance
+type otkrepService struct {
+	logInstance  *logger.Logger
+	logFilename  *output.File
+	lastInsertId int64
 }
 
-func main() {
-	var logInstance *logger.Logger
-	var logFilename *output.File
-	var lastInsertId int64
+func NewOtkrepService(logInstance *logger.Logger, logFilename *output.File, lastInsertId int64) *otkrepService {
+	return &otkrepService{
+		logInstance:  logInstance,
+		logFilename:  logFilename,
+		lastInsertId: lastInsertId,
+	}
+}
 
-	config.Init()
+func (m *otkrepService) Execute(args []string, r <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 
-	logFilename = output.Init(config.GetPath("LOG_PATH"))
-	logInstance = initializeLogger(logFilename.Filename)
+	const cmdsAccepted = svc.AcceptStop | svc.AcceptShutdown | svc.AcceptPauseAndContinue
+	tick := time.Tick(15 * time.Second)
+
+	status <- svc.Status{State: svc.StartPending}
+
+	status <- svc.Status{State: svc.Running, Accepts: cmdsAccepted}
+
+	m.logInstance.Info("Service is started....")
 
 	dbConfig := config.NewDatabaseConfig()
 
-	dbPool, err := database.CreateDbPool(dbConfig, logInstance)
+	dbPool, err := database.CreateDbPool(dbConfig, m.logInstance)
 	if err != nil {
-		logInstance.Error("SQL Server connected fail", err)
+		m.logInstance.Error("SQL Server connected fail", err)
 	}
 	defer func() {
 		err := dbPool.Close()
 		if err != nil {
-			logInstance.Error("Closed dbPool error", err)
+			m.logInstance.Error("Closed dbPool error", err)
 		}
 	}()
 
-	srzRep := repositories.NewSrzRepository(dbPool, logInstance)
+	srzRep := repositories.NewSrzRepository(dbPool, m.logInstance)
 
 	s, err := gocron.NewScheduler()
 	if err != nil {
-		logInstance.Error("Error: ", err)
+		m.logInstance.Error("Error: ", err)
 		panic(err)
 	}
 
 	defer func() {
 		_ = s.Shutdown()
-		logInstance.Info("Служба остановлена")
+		m.logInstance.Info("Служба остановлена")
 	}()
 
 	j1, err := s.NewJob(
@@ -74,29 +84,29 @@ func main() {
 		),
 		gocron.NewTask(
 			func(lastid int64) {
-				fileDate := logFilename.CurrentDate
+				fileDate := m.logFilename.CurrentDate
 				if fileDate != output.GetCurrentDate() {
-					logInstance.Close()
-					logFilename = output.Init(config.GetPath("LOG_PATH"))
-					logInstance = initializeLogger(logFilename.Filename)
-					logInstance.Info("Сервис в работе. Создан новый файл логов.")
+					m.logInstance.Close()
+					m.logFilename = output.Init(config.GetPath("LOG_PATH"))
+					m.logInstance = initializeLogger(m.logFilename.Filename)
+					m.logInstance.Info("Сервис в работе. Создан новый файл логов.")
 				}
-				logInstance.Info("Старт задачи")
+				m.logInstance.Info("Старт задачи")
 				id, ok := srzRep.CheckRequest(time.Now().Format("2006-01-02T15:04:05"))
 				if !ok {
-					logInstance.Info("Актульный запрос среза в БД не найден, отправляем запрос в ФЕРЗЛ")
+					m.logInstance.Info("Актульный запрос среза в БД не найден, отправляем запрос в ФЕРЗЛ")
 					lastId, err := srzRep.CreateRequest(config.GetApiVersion())
 					if err != nil {
 						log.Fatalf("Server failed: %v\n", err)
 					}
-					lastInsertId = lastId
+					m.lastInsertId = lastId
 				} else {
-					lastInsertId = id
+					m.lastInsertId = id
 				}
-				logInstance.Info(fmt.Sprintf("ID запроса: %d\n", lastInsertId))
-				logInstance.Info("Остановка задачи")
+				m.logInstance.Info(fmt.Sprintf("ID запроса: %d\n", m.lastInsertId))
+				m.logInstance.Info("Остановка задачи")
 			},
-			lastInsertId,
+			m.lastInsertId,
 		),
 		gocron.WithName("Запрос среза открепления из ФЕРЗЛ"),
 	)
@@ -116,16 +126,16 @@ func main() {
 		),
 		gocron.NewTask(
 			func() {
-				fileDate := logFilename.CurrentDate
+				fileDate := m.logFilename.CurrentDate
 				if fileDate != output.GetCurrentDate() {
-					logInstance.Close()
-					logFilename = output.Init(config.GetPath("LOG_PATH"))
-					logInstance = initializeLogger(logFilename.Filename)
-					logInstance.Info("Сервис в работе. Создан новый файл логов.")
+					m.logInstance.Close()
+					m.logFilename = output.Init(config.GetPath("LOG_PATH"))
+					m.logInstance = initializeLogger(m.logFilename.Filename)
+					m.logInstance.Info("Сервис в работе. Создан новый файл логов.")
 				}
-				logInstance.Info("Старт задачи")
-				GetOtkrep(srzRep, logInstance, lastInsertId)
-				logInstance.Info("Остановка задачи")
+				m.logInstance.Info("Старт задачи")
+				GetOtkrep(srzRep, m.logInstance, m.lastInsertId)
+				m.logInstance.Info("Остановка задачи")
 			},
 		),
 		gocron.WithName("Формирование списков открепленных для МО"),
@@ -135,8 +145,8 @@ func main() {
 	}
 
 	go func() {
-		logInstance.Info(fmt.Sprintf("Зарегистрирована задача с номером: %s\n", j1.ID()))
-		logInstance.Info(fmt.Sprintf("Зарегистрирована задача с номером: %s\n", j2.ID()))
+		m.logInstance.Info(fmt.Sprintf("Зарегистрирована задача с номером: %s\n", j1.ID()))
+		m.logInstance.Info(fmt.Sprintf("Зарегистрирована задача с номером: %s\n", j2.ID()))
 		s.Start()
 	}()
 
@@ -144,14 +154,77 @@ func main() {
 		newStrPort := strings.Replace(config.GetPort(), ":", "", 1)
 		intPort, err := strconv.Atoi(newStrPort)
 		if err != nil {
-			logInstance.Error("Не возможно определить порт сервера: ", err)
+			m.logInstance.Error("Не возможно определить порт сервера: ", err)
 		}
-		srv := server.NewServer(s, intPort, server.WithTitle("Go Service"))
-		log.Printf("UI available at http://localhost%s\n", config.GetPort())
-		log.Fatal(http.ListenAndServe(config.GetPort(), srv.Router))
+		srv := server.NewServer(s, intPort, server.WithTitle("Otkrep Service"))
+		// log.Printf("UI available at http://localhost%s\n", config.GetPort())
+		m.logInstance.Info(fmt.Sprintf("UI available at http://localhost%s\n", config.GetPort()))
+		m.logInstance.Error("", http.ListenAndServe(config.GetPort(), srv.Router))
 	}()
 
-	select {}
+loop:
+	for {
+		select {
+		case <-tick:
+			m.logInstance.Info("Tick Handled...!")
+		case c := <-r:
+			switch c.Cmd {
+			case svc.Interrogate:
+				status <- c.CurrentStatus
+			case svc.Stop, svc.Shutdown:
+				m.logInstance.Info("Остановка сервиса...!")
+				break loop
+			case svc.Pause:
+				status <- svc.Status{State: svc.Paused, Accepts: cmdsAccepted}
+			case svc.Continue:
+				status <- svc.Status{State: svc.Running, Accepts: cmdsAccepted}
+			default:
+				m.logInstance.Info("Unexpected service control request")
+			}
+		}
+	}
+
+	status <- svc.Status{State: svc.StopPending}
+	return false, 0
+
+}
+
+func runService(name string, isDebug bool, otkServ *otkrepService) {
+	if isDebug {
+		err := debug.Run(name, otkServ)
+		if err != nil {
+			otkServ.logInstance.Error("Error running service in debug mode:", err)
+		}
+	} else {
+		err := svc.Run(name, otkServ)
+		if err != nil {
+			otkServ.logInstance.Error("Error running service in debug mode:", err)
+		}
+	}
+}
+
+func initializeLogger(fname string) *logger.Logger {
+	logInstance, err := logger.NewLogger(fname)
+	if err != nil {
+		log.Fatalf("Failed to initialize logger: %v", err)
+	}
+	return logInstance
+}
+
+func main() {
+	var logInstance *logger.Logger
+	var logFilename *output.File
+	var lastInsertId int64
+	var otkServ *otkrepService
+
+	config.Init("D:\\OtkrepService\\.env")
+
+	logFilename = output.Init(os.Getenv("LOG_PATH"))
+	logInstance = initializeLogger(logFilename.Filename)
+
+	otkServ = NewOtkrepService(logInstance, logFilename, lastInsertId)
+
+	runService("OtkrepService", false, otkServ)
 
 }
 
@@ -205,11 +278,18 @@ func GetOtkrep(rep *repositories.SrzRepository, logger *logger.Logger, lastInser
 		logger.Info(fmt.Sprintf("Количество записей для МО: %s - %d\n", v, len(mo)))
 		logger.Info("Экспорт данных в Excel")
 
-		workdir, err := os.Getwd()
-		if err != nil {
-			fmt.Println(err)
+		var expDirectory string
+
+		if config.GetPath("ENV") == "dev" {
+			workdir, err := os.Getwd()
+			if err != nil {
+				fmt.Println(err)
+			}
+			expDirectory = path.Join(workdir, config.GetPath("EXPORT_PATH_DEV"))
+		} else {
+			expDirectory = config.GetPath("EXPORT_PATH_PROD")
 		}
-		expDirectory := path.Join(workdir, config.GetPath("EXPORT_PATH"))
+
 		f, err := export.GenerateXLS(mo)
 		if err != nil {
 			log.Fatalf("Ошибка формирования файла Excel: %v", err)

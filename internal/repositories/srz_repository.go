@@ -252,7 +252,8 @@ func (r *SrzRepository) ClosePrikrep(id int64) error {
 																and p.lpu = h.lpu and h.lpudx is null
 						update p
 						set 
-						p.lpudx = DATEADD(day, -1, v.LPUDT)
+						p.lpudx = DATEADD(day, -1, v.LPUDT),
+						p.REMARK = 'Прикрепление закрыто по письму ФФОМС о двойных прикреплениях'
 						from [srz3_00].dbo.PEOPLE p
 						join VAtt v on v.pid = p.id
 								where MPI = @id

@@ -8,8 +8,8 @@ import (
 	"github.com/joho/godotenv"
 )
 
-func Init() {
-	if err := godotenv.Load(); err != nil {
+func Init(file string) {
+	if err := godotenv.Load(file); err != nil {
 		log.Println("Файл .env не найден")
 		return
 	}

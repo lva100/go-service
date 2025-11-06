@@ -36,7 +36,7 @@ type SoapPD struct {
 func main() {
 	var result SoapResponse
 
-	config.Init()
+	config.Init(".env")
 
 	url := "http://10.255.87.30/api/t-foms/integration/ws/24.1.2/wsdl/mpiPersonInfoServiceWs"
 	client := &http.Client{}
