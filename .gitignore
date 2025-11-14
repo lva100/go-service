@@ -2,4 +2,6 @@
 logs/
 logs/*.log
 exports/
-
+go-service.exe
+test.pptx
+list.xlsx

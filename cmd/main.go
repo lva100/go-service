@@ -41,13 +41,13 @@ func NewOtkrepService(logInstance *logger.Logger, logFilename *output.File, last
 func (m *otkrepService) Execute(args []string, r <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 
 	const cmdsAccepted = svc.AcceptStop | svc.AcceptShutdown | svc.AcceptPauseAndContinue
-	tick := time.Tick(15 * time.Second)
+	tick := time.Tick(time.Hour)
 
 	status <- svc.Status{State: svc.StartPending}
 
 	status <- svc.Status{State: svc.Running, Accepts: cmdsAccepted}
 
-	m.logInstance.Info("Service is started....")
+	m.logInstance.Info("Сервис запущен....")
 
 	dbConfig := config.NewDatabaseConfig()
 
@@ -79,7 +79,7 @@ func (m *otkrepService) Execute(args []string, r <-chan svc.ChangeRequest, statu
 		gocron.DailyJob(
 			1,
 			gocron.NewAtTimes(
-				gocron.NewAtTime(20, 0, 0),
+				gocron.NewAtTime(16, 0, 0),
 			),
 		),
 		gocron.NewTask(
@@ -121,7 +121,34 @@ func (m *otkrepService) Execute(args []string, r <-chan svc.ChangeRequest, statu
 		gocron.DailyJob(
 			1,
 			gocron.NewAtTimes(
-				gocron.NewAtTime(21, 0, 0),
+				gocron.NewAtTime(17, 0, 0),
+			),
+		),
+		gocron.NewTask(
+			func() {
+				/*fileDate := m.logFilename.CurrentDate
+				if fileDate != output.GetCurrentDate() {
+					m.logInstance.Close()
+					m.logFilename = output.Init(config.GetPath("LOG_PATH"))
+					m.logInstance = initializeLogger(m.logFilename.Filename)
+					m.logInstance.Info("Сервис в работе. Создан новый файл логов.")
+				}*/
+				m.logInstance.Info("Старт задачи")
+				GetOtkrep(srzRep, m.logInstance, m.lastInsertId)
+				m.logInstance.Info("Остановка задачи")
+			},
+		),
+		gocron.WithName("Формирование списков открепленных для МО"),
+	)
+	if err != nil {
+		m.logInstance.Error("Error %s", err)
+	}
+
+	j3, err := s.NewJob(
+		gocron.DailyJob(
+			1,
+			gocron.NewAtTimes(
+				gocron.NewAtTime(0, 10, 0),
 			),
 		),
 		gocron.NewTask(
@@ -133,20 +160,18 @@ func (m *otkrepService) Execute(args []string, r <-chan svc.ChangeRequest, statu
 					m.logInstance = initializeLogger(m.logFilename.Filename)
 					m.logInstance.Info("Сервис в работе. Создан новый файл логов.")
 				}
-				m.logInstance.Info("Старт задачи")
-				GetOtkrep(srzRep, m.logInstance, m.lastInsertId)
-				m.logInstance.Info("Остановка задачи")
 			},
 		),
-		gocron.WithName("Формирование списков открепленных для МО"),
+		gocron.WithName("Формирование ежедневных лог файлов"),
 	)
 	if err != nil {
-		log.Fatalf("Error %s", err)
+		m.logInstance.Error("Error %s", err)
 	}
 
 	go func() {
 		m.logInstance.Info(fmt.Sprintf("Зарегистрирована задача с номером: %s\n", j1.ID()))
 		m.logInstance.Info(fmt.Sprintf("Зарегистрирована задача с номером: %s\n", j2.ID()))
+		m.logInstance.Info(fmt.Sprintf("Зарегистрирована задача с номером: %s\n", j3.ID()))
 		s.Start()
 	}()
 
@@ -166,7 +191,7 @@ loop:
 	for {
 		select {
 		case <-tick:
-			m.logInstance.Info("Tick Handled...!")
+			m.logInstance.Info("Проверка работоспособности сервиса...ОК!")
 		case c := <-r:
 			switch c.Cmd {
 			case svc.Interrogate:
@@ -198,7 +223,7 @@ func runService(name string, isDebug bool, otkServ *otkrepService) {
 	} else {
 		err := svc.Run(name, otkServ)
 		if err != nil {
-			otkServ.logInstance.Error("Error running service in debug mode:", err)
+			otkServ.logInstance.Error("Error running service in production mode:", err)
 		}
 	}
 }
@@ -233,7 +258,7 @@ func GetOtkrep(rep *repositories.SrzRepository, logger *logger.Logger, lastInser
 	currentDate := time.Now().Format("20060102")
 	moList, err := rep.GetMo(lastInsertId, currentDate)
 	if err != nil {
-		log.Fatalf("Server failed: %v", err)
+		logger.Error("Server failed: %v", err)
 	}
 	if len(moList) == 0 {
 		logger.Info("Нет данных, нечего выгружать")
@@ -244,7 +269,7 @@ func GetOtkrep(rep *repositories.SrzRepository, logger *logger.Logger, lastInser
 	logger.Info("Получение данных об откреплениях из БД")
 	data, err := rep.GetReport(lastInsertId, currentDate)
 	if err != nil {
-		log.Fatalf("Server failed: %v", err)
+		logger.Error("Server failed: %v", err)
 	}
 	logger.Info(fmt.Sprintf("Получено записей об откреплениях: %d\n", len(data)))
 
@@ -283,7 +308,7 @@ func GetOtkrep(rep *repositories.SrzRepository, logger *logger.Logger, lastInser
 		if config.GetPath("ENV") == "dev" {
 			workdir, err := os.Getwd()
 			if err != nil {
-				fmt.Println(err)
+				logger.Error("", err)
 			}
 			expDirectory = path.Join(workdir, config.GetPath("EXPORT_PATH_DEV"))
 		} else {
@@ -292,12 +317,12 @@ func GetOtkrep(rep *repositories.SrzRepository, logger *logger.Logger, lastInser
 
 		f, err := export.GenerateXLS(mo)
 		if err != nil {
-			log.Fatalf("Ошибка формирования файла Excel: %v", err)
+			logger.Error("Ошибка формирования файла Excel: %v", err)
 		}
 		// file_name := fmt.Sprintf("%s/M%s_%s.xlsx", expDirectory, v, time.Now().Format("2006-01-02T15-04-05"))
-		file_name := fmt.Sprintf("%s/M%s_%s.xlsx", expDirectory, v, time.Now().Format("2006-01-02"))
+		file_name := fmt.Sprintf("%s/M%s_открепления_ЗЛ_%s.xlsx", expDirectory, v, time.Now().Format("2006-01-02"))
 		if err := f.SaveAs(file_name); err != nil {
-			fmt.Println(err)
+			logger.Error("", err)
 		}
 		logger.Info(fmt.Sprintf("Сформирован файл: %s\n", file_name))
 	}
